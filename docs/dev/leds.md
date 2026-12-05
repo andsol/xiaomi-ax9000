@@ -84,6 +84,18 @@ Differences from the QSDK driver:
   uses for brightness 0) is programmed as `HI_DUR = 0` with the channel
   running. QSDK itself produces this state for a 0 % duty cycle.
   `get_state` reports such a channel as disabled.
+- **Channels are primed at probe.** The boot loader leaves the X light
+  running (read at probe: PWM0 `0x89cf9fe7`, PWM1 `0x89c2a3e7`, i.e. red and
+  about 17 % green, `PRE_DIV` 39). The first write to such a channel does not
+  reach the output: the register reads back the new value, but the old duty
+  cycle keeps going; every later write works. Without a fix the green channel,
+  whose only write is "off", kept glowing next to a red effect (yellowish X)
+  until it was changed once. The probe therefore rewrites every channel with
+  its current value (`ENABLE`/`UPDATE` cleared, then the value with `UPDATE`
+  set), so that the first real configuration latches. Checked with a debug
+  kernel that logged each register write: green toggled on GPIO 64 after every
+  boot without the priming and stayed clean with it.
+- `UPDATE` (bit 30) is never cleared by the hardware; it reads back as written.
 
 ### Clock rate and resolution
 
@@ -195,8 +207,8 @@ and `PWM_DIV` = 999 (`0x3e7`):
 | brightness 255 (`HI_DUR` 1000) | `0xb1cfa3e7` | `0xb1c003e7` (`HI_DUR` 0) |
 | brightness 30 (`HI_DUR` 117) | `0xb1c1d7e7` | `0xb1c003e7` |
 
-If bit 30 (`UPDATE`) still reads 1 (for example `0xf1cfa3e7`), the hardware
-does not clear it on its own. Note this in the report; it does no harm.
+Bit 30 (`UPDATE`) reads 1 after every write (for example `0xf1cfa3e7`): the
+hardware does not clear it. This is expected and does no harm.
 
 ## Operational notes
 
