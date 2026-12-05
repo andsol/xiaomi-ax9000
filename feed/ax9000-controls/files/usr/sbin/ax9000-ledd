@@ -5,9 +5,11 @@
 // init script does). Decision logic lives in ledctl.uc / ledfx.uc.
 //
 // Timing: a ~30 Hz timer runs only while the current effect is animated;
-// otherwise the service wakes every 500 ms. All file/ubus polling (events,
-// preview file, off flag, upgrade files) happens at most every 500 ms, also
-// while animating. Static colors are written to sysfs once. tick() never
+// otherwise the service wakes every 500 ms. A full tick (file/ubus polling of
+// events, preview file, off flag and upgrade files, decide(), status file)
+// runs at most every 500 ms, also while animating; the frames in between only
+// compute the next frame of the last decision (next_frame) and write it, which
+// keeps the animation cheap. Static colors are written to sysfs once. tick() never
 // throws out of the timer: errors are logged (rate limited) and retried.
 //
 // Test overrides (environment): AX9000_LED_ROOT prefixes /sys and /var/run
@@ -21,7 +23,7 @@ import * as ubus from 'ubus';
 import { cursor } from 'uci';
 import { readfile, writefile, rename, unlink, stat } from 'fs';
 import { EFFECTS } from 'ledfx';
-import { parse_uci, decide, is_conn_error } from 'ledctl';
+import { parse_uci, decide, next_frame, is_conn_error } from 'ledctl';
 
 const ROOT = getenv('AX9000_LED_ROOT') ?? '';
 const CONFDIR = getenv('AX9000_LED_CONFDIR');
@@ -61,6 +63,7 @@ let logged_missing = false, logged_write_fail = false;
 let last_err = null, last_err_at = 0;
 let tick_no = 0;
 let write_retry_due = 0;
+let last_d = null;        // last decide() result, animated between full ticks
 
 function mono_ms() {
 	let c = clock(true);
@@ -247,6 +250,14 @@ function tick() {
 	if (FAULT && tick_no == FAULT)
 		die('forced fault in tick ' + tick_no);
 
+	// Frame between full ticks: same decision, next frame only.
+	if (last_d?.animated && now < slow_due &&
+	    (last_d.fx.until_ms == null || now < last_d.fx.until_ms)) {
+		apply({ intensity: next_frame(last_d, now), brightness: last_d.brightness });
+		return FAST_MS;
+	}
+	last_d = null;
+
 	if (stat(LED_DIR + '/multi_intensity') == null) {
 		if (!logged_missing) {
 			warn('ax9000-ledd: no multicolor LED at ' + LED_DIR + ' (no_rgb_led)\n');
@@ -273,6 +284,7 @@ function tick() {
 	let d = decide(cfg, events, lt.hour * 60 + lt.min, now, preview);
 	apply(d);
 	publish(d, now);
+	last_d = d;
 	return d.animated ? FAST_MS : SLOW_MS;
 }
 

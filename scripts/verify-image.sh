@@ -7,6 +7,7 @@
 #                    has ieee80211-freq-limit = <5150000 5350000>, no other node
 #          fan       EMC2301 + fan_hot in the DTB, emc2305.ko with OF match
 #          leds      enabled qcom,ipq8074-pwm + pwm-leds-multicolor, no gpio top-*
+#          pstore    ramoops region /reserved-memory/ramoops@40f00000, ramoops.ko
 #          controls  ax9000-controls daemon + LuCI app files byte-identical to feed/ (md5)
 #          perms     no world-writable path in the squashfs (symlinks excepted)
 #          distfeeds /etc/apk/repositories.d/distfeeds.list has no ax9000 line
@@ -29,7 +30,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/.." && pwd)"
-CHECKS=(radio fan leds controls perms distfeeds)
+CHECKS=(radio fan leds pstore controls perms distfeeds)
 
 usage() { sed -n 2,24p "$0" | sed 's/^# \{0,1\}//'; }
 
@@ -249,6 +250,22 @@ check_leds() {
         fi
     done
     [ "$stale" = 1 ] || pass "leds: no gpio-leds node for GPIO 63/64/66 (top-*)"
+}
+
+# --- pstore: ramoops crash log region + driver ----------------------------------
+check_pstore() {
+    load_nodes
+    local node=/reserved-memory/ramoops@40f00000 n
+    if awk -F'	' -v p="$node" '$1 == p && $2 ~ /(^| )ramoops( |$)/' "$NODES" | grep -q .; then
+        pass "pstore: $node (compatible ramoops)"
+    else
+        fail "pstore: no $node with compatible ramoops"
+    fi
+    unpack
+    need unsquashfs
+    [ -f "$WORK/root.list" ] || unsquashfs -ll "$ROOT" > "$WORK/root.list" 2>/dev/null || true
+    n="$(count_in_file "/ramoops.ko" "$WORK/root.list")"
+    if [ "${n:-0}" -gt 0 ]; then pass "pstore: rootfs contains ramoops.ko"; else fail "pstore: rootfs lacks ramoops.ko (kmod-ramoops)"; fi
 }
 
 # --- controls: shipped ax9000-controls files == repo ------------------------------

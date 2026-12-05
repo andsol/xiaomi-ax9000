@@ -1,6 +1,6 @@
 import { assert_eq } from './assert.uc';
 import { readfile } from 'fs';
-import { parse_uci, decide, is_conn_error } from "ledctl";
+import { parse_uci, decide, next_frame, is_conn_error } from "ledctl";
 
 // Load the shipped UCI defaults by parsing the `uci -q set` lines.
 function defaults_sections() {
@@ -154,3 +154,42 @@ for (let e in ['Not found', 'Method not found', 'Operation not supported', 'Not 
 	assert_eq(is_conn_error(e), false, '' + e);
 
 print("test_ledctl: ok\n");
+
+// next_frame: frames between full ticks match decide() for the same inputs.
+// Breathing red at speed 1: period 4000 ms, k = 0.5 - 0.5 cos(2 pi t / 4000).
+// t=0 -> k=0; t=500 -> k=0.5-0.5*0.70711=0.14645 -> 255*k=37.34 -> 37;
+// t=2000 -> k=1 -> 255. (t=1000 is avoided: cos(pi/2) is 6e-17 in double,
+// so 127.5 lands just below the rounding boundary.)
+c = with_led(cfg0, { effect: 'breathing', color: '#ff0000', speed: '1' });
+d = decide(c, none, 600, 0, null);
+assert_eq(d.fx.until_ms, null, "fx.until_ms without a preview");
+assert_eq(next_frame(d, 0), [0, 0, 0]);
+assert_eq(next_frame(d, 500), [37, 0, 0]);
+assert_eq(next_frame(d, 2000), [255, 0, 0]);
+for (let t in [0, 333, 1000, 1777, 2000, 3999, 4000, 123456])
+	assert_eq(next_frame(d, t), decide(c, none, 600, t, null).intensity, "breathing t=" + t);
+
+// event effect (offline: red flashing at speed 0.5, 2000 ms period)
+d = decide(cfg0, { offline: true }, 600, 500, null);
+assert_eq(next_frame(d, 500), [255, 0, 0]);
+assert_eq(next_frame(d, 1500), [0, 0, 0]);
+for (let t in [0, 999, 1000, 2500, 77777])
+	assert_eq(next_frame(d, t), decide(cfg0, { offline: true }, 600, t, null).intensity, "flashing t=" + t);
+
+// preview: effect clock starts at start_ms. Breathing green at speed 2
+// (period 2000 ms): t_ms=5250 is 250 ms in, phase 1/8 -> k=0.14645 -> 37.
+let pv = { effect: 'breathing', color: '#00ff00', speed: 2, brightness: 200,
+	start_ms: 5000, until_ms: 15000 };
+d = decide(cfg0, none, 600, 5000, pv);
+assert_eq(d.fx.until_ms, 15000, "fx.until_ms of a preview");
+assert_eq(next_frame(d, 5000), [0, 0, 0]);
+assert_eq(next_frame(d, 5250), [0, 37, 0]);
+assert_eq(next_frame(d, 6000), [0, 255, 0]);
+for (let t in [5000, 5321, 6000, 9999, 14999])
+	assert_eq(next_frame(d, t), decide(cfg0, none, 600, t, pv).intensity, "preview t=" + t);
+
+// static and off decisions: next_frame is constant
+d = decide(cfg0, none, 600, 0, null);
+assert_eq(next_frame(d, 98765), [0, 0, 255]);
+d = decide(with_led(cfg0, { brightness: '0' }), none, 600, 0, null);
+assert_eq(next_frame(d, 98765), [0, 0, 0]);

@@ -28,6 +28,9 @@ hacks, and adds a LuCI app for the new controls.
 - **Packages:** the build also makes a repository of every kernel module for its kernel;
   put it on the router and LuCI installs `kmod-*` packages like on stock OpenWrt
   ([docs/build.md](docs/build.md#install-kernel-modules-later)).
+- **Crash log:** after a kernel panic, the log of the crashed boot is in
+  `/sys/fs/pstore` (ramoops in RAM; the flash `pstore` partition cannot be written
+  during a panic). Background: [docs/dev/hardware-headroom.md](docs/dev/hardware-headroom.md#2-kernel-crash-log-ramoops).
 - **iPhone USB tethering:** plug the phone into the USB port and use it as the Internet
   uplink ([docs/iphone-tethering.md](docs/iphone-tethering.md)).
 - Everything else is plain OpenWrt 25.12 for the AX9000, with `luci-ssl` included.
@@ -88,6 +91,7 @@ a way to recover (see [docs/install.md](docs/install.md)).
 | `scripts/push-packages.sh` | Puts the build's kernel module repository on a router |
 | `openwrt.version` | Pinned OpenWrt release tag and commit |
 | `patches/openwrt/` | Patches against OpenWrt (device tree, kernel, `ipq-wifi`), `git format-patch` style |
+| `patches/feeds/<feed>/` | Patches against a pinned OpenWrt feed (LuCI), same style |
 | `feed/` | OpenWrt feed: `ax9000-controls` (fan/LED services) and `luci-app-ax9000-controls` |
 | `config/` | Build configuration; `local.config` (git-ignored) for your own packages |
 | `bdf/` | Unmodified upstream QCN9074 board file + license; the AX9000 file is generated at build time |

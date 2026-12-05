@@ -157,6 +157,27 @@ rm -rf feeds/ax9000 feeds/ax9000.* package/feeds/ax9000
 # generated luci-i18n-* packages without touching the Makefile mtime).
 rm -f tmp/info/.packageinfo-feeds_ax9000_* tmp/info/.targetinfo-feeds_ax9000_* tmp/.packageinfo tmp/.config-package.in
 ./scripts/feeds update -a
+
+# Feed patches: patches/feeds/<feed>/*.patch, applied with git am on top of the
+# commit the feed is pinned to in feeds.conf. scripts/feeds never updates a
+# pinned feed, so check that commit out first (drops the patches of the last
+# run), and rebuild the feed packages whose files the patches change.
+feed_pkgs=()
+for dir in /src/patches/feeds/*/; do
+    feed="$(basename "$dir")"
+    fpatches=("$dir"*.patch)
+    [ ${#fpatches[@]} -gt 0 ] || continue
+    rev="$(awk -v f="$feed" '$1 ~ /^src-git/ && $2 == f { n = split($3, a, "^"); if (n > 1) print a[2] }' feeds.conf)"
+    [ -n "$rev" ] || { echo "error: feed '$feed' is not pinned to a commit in feeds.conf" >&2; exit 1; }
+    echo "==> Applying ${#fpatches[@]} patch(es) to feed $feed"
+    git -C "feeds/$feed" am --abort 2>/dev/null || true
+    git -C "feeds/$feed" checkout -q -f "$rev"
+    git -C "feeds/$feed" am "${fpatches[@]}"
+    while read -r d; do
+        [ -f "feeds/$feed/$d/Makefile" ] && feed_pkgs+=("package/feeds/$feed/$(basename "$d")")
+    done < <(git -C "feeds/$feed" diff --name-only "$rev" HEAD | cut -d/ -f1-2 | sort -u)
+done
+
 ./scripts/feeds install -a
 
 # --- 5. Config ---------------------------------------------------------------
@@ -170,6 +191,9 @@ make defconfig
 # OpenWrt does not track files/ of our feed packages: always rebuild them, or
 # edited scripts silently keep the old copy from the cached build_dir/apk.
 make package/feeds/ax9000/ax9000-controls/clean package/feeds/ax9000/luci-app-ax9000-controls/clean
+# Same for feed packages changed by patches/feeds (a patched file keeps no
+# newer mtime than the cached build once the patches are re-applied).
+for p in "${feed_pkgs[@]}"; do make "$p/clean"; done
 
 # --- 6. Build ----------------------------------------------------------------
 # IGNORE_ERRORS=m: a module package that is only built for the repository
