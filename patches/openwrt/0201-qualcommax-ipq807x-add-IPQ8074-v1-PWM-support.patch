@@ -1,4 +1,4 @@
-From c07adbf0b2cdbdc3eeb2fb281813170bbf4c6c37 Mon Sep 17 00:00:00 2001
+From acf0c6216f63f4a05ec0546c62bd7fcb620138f2 Mon Sep 17 00:00:00 2001
 From: Andrey <ax9000@users.noreply.invalid>
 Date: Sun, 22 Nov 2026 11:14:59 +0000
 Subject: [PATCH 201/202] qualcommax: ipq807x: add IPQ8074 (v1) PWM support
@@ -26,9 +26,9 @@ Signed-off-by: Andrey <ax9000@users.noreply.invalid>
 ---
  .../linux/qualcommax/ipq807x/config-default   |   5 +
  ...m-ipq6018-pwm-add-IPQ8074-compatible.patch |  55 ++++
- ...support-for-the-IPQ8074-v1-PWM-block.patch | 265 ++++++++++++++++++
+ ...support-for-the-IPQ8074-v1-PWM-block.patch | 300 ++++++++++++++++++
  ...-arm64-dts-qcom-ipq8074-add-PWM-node.patch |  31 ++
- 4 files changed, 356 insertions(+)
+ 4 files changed, 391 insertions(+)
  create mode 100755 target/linux/qualcommax/patches-6.12/0307-dt-bindings-pwm-qcom-ipq6018-pwm-add-IPQ8074-compatible.patch
  create mode 100755 target/linux/qualcommax/patches-6.12/0308-pwm-ipq-add-support-for-the-IPQ8074-v1-PWM-block.patch
  create mode 100755 target/linux/qualcommax/patches-6.12/0309-arm64-dts-qcom-ipq8074-add-PWM-node.patch
@@ -119,10 +119,10 @@ index 0000000000..841712e0cb
 ++    };
 diff --git a/target/linux/qualcommax/patches-6.12/0308-pwm-ipq-add-support-for-the-IPQ8074-v1-PWM-block.patch b/target/linux/qualcommax/patches-6.12/0308-pwm-ipq-add-support-for-the-IPQ8074-v1-PWM-block.patch
 new file mode 100755
-index 0000000000..736787d9cc
+index 0000000000..5218b1720f
 --- /dev/null
 +++ b/target/linux/qualcommax/patches-6.12/0308-pwm-ipq-add-support-for-the-IPQ8074-v1-PWM-block.patch
-@@ -0,0 +1,265 @@
+@@ -0,0 +1,300 @@
 +From: Andrey <ax9000@users.noreply.invalid>
 +Subject: [PATCH] pwm: ipq: add support for the IPQ8074 (v1) PWM block
 +
@@ -132,7 +132,7 @@ index 0000000000..736787d9cc
 +ADSS + 0x20 + 4 * n with
 +
 +  bit 31     ENABLE
-+  bit 30     UPDATE (latch new values, cleared by hardware)
++  bit 30     UPDATE (latch new values; reads back as written)
 +  bits 29:22 PRE_DIV  (8 bits)
 +  bits 20:10 HI_DUR   (11 bits)
 +  bits 9:0   PWM_DIV  (10 bits)
@@ -146,6 +146,13 @@ index 0000000000..736787d9cc
 +with ENABLE clear, then set ENABLE | UPDATE. The idle level of a channel
 +with ENABLE cleared is undocumented, so a disabled state is programmed
 +as 0% duty cycle instead.
++
++The boot loader of the Xiaomi AX9000 leaves channels of its RGB light
++running, and the first write to such a channel does not reach the
++output: the register reads back the new values, but the old duty cycle
++keeps going. Later writes take effect. Rewrite every channel once with
++its current value at probe, so that the first real configuration (for
++an unused colour, "off") latches.
 +
 +Signed-off-by: Andrey <ax9000@users.noreply.invalid>
 +---
@@ -182,7 +189,7 @@ index 0000000000..736787d9cc
 + };
 + 
 + static struct ipq_pwm_chip *ipq_pwm_from_chip(struct pwm_chip *chip)
-+@@ -95,13 +116,48 @@
++@@ -95,13 +116,73 @@
 + 	ipq_pwm_reg_write(pwm, IPQ_PWM_REG1, val);
 + }
 + 
@@ -214,10 +221,35 @@ index 0000000000..736787d9cc
 ++	/*
 ++	 * Same sequence as the downstream v1 driver: write the new dividers
 ++	 * and high duration with ENABLE clear, then set ENABLE and UPDATE.
-++	 * UPDATE latches the new values and is cleared by hardware.
+++	 * UPDATE latches the new values. It is not cleared by the hardware
+++	 * (it reads back as written), so it is cleared by the first write.
 ++	 */
 ++	writel(val, reg);
 ++	writel(val | IPQ_PWM_V1_CTRL_ENABLE | IPQ_PWM_V1_CTRL_UPDATE, reg);
+++}
+++
+++/*
+++ * The first write to a v1 channel that the boot loader left running does
+++ * not reach the output: the register reads back the new values, but the
+++ * channel keeps toggling with the boot loader's duty cycle. Every later
+++ * write takes effect. Rewrite each channel once with its current value
+++ * (and UPDATE set) at probe, so that the first real configuration latches.
+++ * Without this, a channel whose first request is "off" keeps glowing until
+++ * it is changed again.
+++ */
+++static void ipq_pwm_v1_prime(struct pwm_chip *chip)
+++{
+++	struct ipq_pwm_chip *ipq_chip = ipq_pwm_from_chip(chip);
+++	unsigned int i;
+++
+++	for (i = 0; i < chip->npwm; i++) {
+++		void __iomem *reg = ipq_chip->mem + 4 * i;
+++		u32 val = readl(reg);
+++
+++		writel(val & ~(IPQ_PWM_V1_CTRL_ENABLE | IPQ_PWM_V1_CTRL_UPDATE),
+++		       reg);
+++		writel(val | IPQ_PWM_V1_CTRL_UPDATE, reg);
+++	}
 ++}
 ++
 + static int ipq_pwm_apply(struct pwm_chip *chip, struct pwm_device *pwm,
@@ -232,7 +264,7 @@ index 0000000000..736787d9cc
 + 	u64 min_diff;
 + 
 + 	if (state->polarity != PWM_POLARITY_NORMAL)
-+@@ -110,33 +166,39 @@
++@@ -110,33 +191,39 @@
 + 	if (state->period < DIV64_U64_ROUND_UP(NSEC_PER_SEC, rate))
 + 		return -ERANGE;
 + 
@@ -280,7 +312,7 @@ index 0000000000..736787d9cc
 + 		u64 remainder;
 + 
 + 		pwm_div = div64_u64_rem(period_rate,
-+@@ -157,7 +219,8 @@
++@@ -157,7 +244,8 @@
 + 		 * Make sure we can do 100% duty cycle where
 + 		 * hi_dur == pwm_div + 1
 + 		 */
@@ -290,7 +322,7 @@ index 0000000000..736787d9cc
 + 			continue;
 + 
 + 		if (remainder < min_diff) {
-+@@ -171,8 +234,40 @@
++@@ -171,8 +259,40 @@
 + 	}
 + 
 + 	/* config divider values for the closest possible frequency */
@@ -333,7 +365,7 @@ index 0000000000..736787d9cc
 + 
 + 	return 0;
 + }
-+@@ -186,6 +281,9 @@
++@@ -186,6 +306,9 @@
 + 	u64 effective_div, hi_div;
 + 	u32 reg0, reg1;
 + 
@@ -343,7 +375,7 @@ index 0000000000..736787d9cc
 + 	reg0 = ipq_pwm_reg_read(pwm, IPQ_PWM_REG0);
 + 	reg1 = ipq_pwm_reg_read(pwm, IPQ_PWM_REG1);
 + 
-+@@ -223,6 +321,10 @@
++@@ -223,6 +346,10 @@
 + 		return PTR_ERR(chip);
 + 	pwm = ipq_pwm_from_chip(chip);
 + 
@@ -354,17 +386,20 @@ index 0000000000..736787d9cc
 + 	pwm->mem = devm_platform_ioremap_resource(pdev, 0);
 + 	if (IS_ERR(pwm->mem))
 + 		return dev_err_probe(dev, PTR_ERR(pwm->mem),
-+@@ -233,6 +335,9 @@
++@@ -233,6 +360,12 @@
 + 		return dev_err_probe(dev, PTR_ERR(pwm->clk),
 + 				"failed to get clock");
 + 
 ++	if (!clk_get_rate(pwm->clk))
 ++		return dev_err_probe(dev, -EINVAL, "clock rate is 0\n");
 ++
+++	if (pwm->data->v1)
+++		ipq_pwm_v1_prime(chip);
+++
 + 	chip->ops = &ipq_pwm_ops;
 + 
 + 	ret = devm_pwmchip_add(dev, chip);
-+@@ -242,8 +347,22 @@
++@@ -242,8 +375,22 @@
 + 	return ret;
 + }
 + 
