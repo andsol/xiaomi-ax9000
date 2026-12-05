@@ -1,0 +1,200 @@
+From 7a36698d495fd08e8f738bf841075227cd1b61bc Mon Sep 17 00:00:00 2001
+From: Andrey <ax9000@users.noreply.invalid>
+Date: Sat, 5 Dec 2026 16:14:18 +0200
+Subject: [PATCH] luci-mod-network: offer only channel widths the band can
+ carry
+
+The width list comes from the radio's capabilities alone. A radio that
+supports 160 MHz but has no complete 160 MHz block among its channels
+still offers it: on the Xiaomi AX9000 the IPQ8074 5 GHz radio is
+limited to channels 149-165, and selecting 160 MHz there makes hostapd
+fail with "(extension) channel is disabled", taking the interface down.
+The kernel does not flag these channels with NO_160MHZ, because each
+channel allows 160 MHz on its own; the missing neighbours 169-177 only
+show up when hostapd builds the chandef.
+
+Keep the usable channels of each band from the frequency list and offer
+a width only when every 20 MHz channel of at least one aligned block is
+usable (HT40 pairs on 2.4 GHz, the 40/80/160 MHz blocks on 5 GHz, the
+blocks from channel 1 on 6 GHz, with half-overlapping 320 MHz blocks).
+The list is refreshed when the band changes, and a configured width
+that is no longer offered falls back to the widest one that is.
+
+Signed-off-by: Andrey <ax9000@users.noreply.invalid>
+---
+ .../resources/view/network/wireless.js        | 104 +++++++++++++++---
+ 1 file changed, 87 insertions(+), 17 deletions(-)
+
+diff --git a/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js b/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
+index 7ad2e0a7ed..a073ca6c7e 100644
+--- a/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
++++ b/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
+@@ -319,6 +319,53 @@ function eht_compat_default(section_id) {
+ 	return form.Flag.prototype.updateDefaultValue.call(this, section_id);
+ }
+ 
++// First channels of the aligned 40/80/160 MHz blocks in the 5 GHz band.
++const blocks_5g = {
++	2: [ 36, 44, 52, 60, 100, 108, 116, 124, 132, 140, 149, 157, 165, 173 ],
++	4: [ 36, 52, 100, 116, 132, 149, 165 ],
++	8: [ 36, 100, 149 ]
++};
++
++// Whether a channel width of mhz fits in band, given the set of usable channel
++// numbers: true when every 20 MHz channel of at least one block is usable.
++// A radio may support a width that its channels cannot carry (for example
++// 160 MHz on a radio limited to channels 149-165), and hostapd then fails to
++// start the interface.
++function bandHasWidth(band, chans, mhz) {
++	const n = mhz / 20;
++	let starts = [];
++
++	if (n <= 1)
++		return true;
++
++	switch (band) {
++	case '2g':
++		// HT40 pairs a channel with the one 4 above it
++		return n == 2 && [...chans].some(c => chans.has(c + 4));
++
++	case '5g':
++		starts = blocks_5g[n] ?? [];
++		break;
++
++	case '6g':
++		// 320 MHz blocks overlap by half (channels 1-61 and 33-93, ...)
++		for (let c = 1; c + (n - 1) * 4 <= 233; c += (n == 16) ? 32 : n * 4)
++			starts.push(c);
++		break;
++
++	default:
++		return true;
++	}
++
++	return starts.some(c => {
++		for (let i = 0; i < n; i++)
++			if (!chans.has(c + i * 4))
++				return false;
++
++		return true;
++	});
++}
++
+ // Define a class CBIWifiFrequencyValue that extends form.Value
+ var CBIWifiFrequencyValue = form.Value.extend({
+ 	// Declare an RPC method to get the frequency list for a given device
+@@ -341,6 +388,7 @@ var CBIWifiFrequencyValue = form.Value.extend({
+ 				'6g': L.hasSystemFeature('hostapd', 'acs') ? [ 'auto', 'auto', { available: true } ] : [],
+ 				'60g': []
+ 			};
++			this.usable = { '2g': new Set(), '5g': new Set(), '6g': new Set(), '60g': new Set() };
+ 			const wifidevs = data[0];
+ 			const freqlist = data[1];
+ 
+@@ -360,6 +408,9 @@ var CBIWifiFrequencyValue = form.Value.extend({
+ 					}
+ 					
+ 				);
++
++				if (available)
++					this.usable[band]?.add(freq.channel);
+ 			});
+ 
+ 			const hwmodelist = L.toArray(wifidevs ? wifidevs.getHWModes() : null)
+@@ -381,27 +432,27 @@ var CBIWifiFrequencyValue = form.Value.extend({
+ 			this.htmodes = {
+ 				'': [ '', '-', { available: true } ],
+ 				'n': [
+-					'HT20', '20 MHz', { available: htmodelist.HT20 },
+-					'HT40', '40 MHz', { available: htmodelist.HT40 }
++					'HT20', '20 MHz', { hw: htmodelist.HT20, mhz: 20 },
++					'HT40', '40 MHz', { hw: htmodelist.HT40, mhz: 40 }
+ 				],
+ 				'ac': [
+-					'VHT20', '20 MHz', { available: htmodelist.VHT20 },
+-					'VHT40', '40 MHz', { available: htmodelist.VHT40 },
+-					'VHT80', '80 MHz', { available: htmodelist.VHT80 },
+-					'VHT160', '160 MHz', { available: htmodelist.VHT160 }
++					'VHT20', '20 MHz', { hw: htmodelist.VHT20, mhz: 20 },
++					'VHT40', '40 MHz', { hw: htmodelist.VHT40, mhz: 40 },
++					'VHT80', '80 MHz', { hw: htmodelist.VHT80, mhz: 80 },
++					'VHT160', '160 MHz', { hw: htmodelist.VHT160, mhz: 160 }
+ 				],
+ 				'ax': [
+-					'HE20', '20 MHz', { available: htmodelist.HE20 },
+-					'HE40', '40 MHz', { available: htmodelist.HE40 },
+-					'HE80', '80 MHz', { available: htmodelist.HE80 },
+-					'HE160', '160 MHz', { available: htmodelist.HE160 }
++					'HE20', '20 MHz', { hw: htmodelist.HE20, mhz: 20 },
++					'HE40', '40 MHz', { hw: htmodelist.HE40, mhz: 40 },
++					'HE80', '80 MHz', { hw: htmodelist.HE80, mhz: 80 },
++					'HE160', '160 MHz', { hw: htmodelist.HE160, mhz: 160 }
+ 				],
+ 				'be': [
+-					'EHT20', '20 MHz', { available: htmodelist.EHT20 },
+-					'EHT40', '40 MHz', { available: htmodelist.EHT40 },
+-					'EHT80', '80 MHz', { available: htmodelist.EHT80 },
+-					'EHT160', '160 MHz', { available: htmodelist.EHT160 },
+-					'EHT320', '320 MHz', { available: htmodelist.EHT320 }
++					'EHT20', '20 MHz', { hw: htmodelist.EHT20, mhz: 20 },
++					'EHT40', '40 MHz', { hw: htmodelist.EHT40, mhz: 40 },
++					'EHT80', '80 MHz', { hw: htmodelist.EHT80, mhz: 80 },
++					'EHT160', '160 MHz', { hw: htmodelist.EHT160, mhz: 160 },
++					'EHT320', '320 MHz', { hw: htmodelist.EHT320, mhz: 320 }
+ 				]
+ 			};
+ 
+@@ -452,15 +503,28 @@ var CBIWifiFrequencyValue = form.Value.extend({
+ 	},
+ 
+ 	toggleWifiMode: function(elem) {
+-		this.toggleWifiHTMode(elem);
+ 		this.toggleWifiBand(elem);
+ 	},
+ 
++	// Offer the widths that the radio supports and the channels of the
++	// selected band can carry; keep the selected width when it is still offered.
+ 	toggleWifiHTMode: function(elem) {
+ 		const mode = elem.querySelector('.mode');
++		const band = elem.querySelector('.band');
+ 		const bwdt = elem.querySelector('.htmode');
++		const vals = this.htmodes[mode.value];
++		const chans = this.usable[band.value];
++		const prev = bwdt.value;
+ 
+-		this.setValues(bwdt, this.htmodes[mode.value]);
++		for (let i = 0; vals && i < vals.length; i += 3)
++			if ('hw' in vals[i+2])
++				vals[i+2].available = vals[i+2].hw &&
++					(!chans || bandHasWidth(band.value, chans, vals[i+2].mhz));
++
++		this.setValues(bwdt, vals);
++
++		if ([...bwdt.options].some(o => o.value == prev))
++			bwdt.value = prev;
+ 	},
+ 
+ 	toggleWifiBand: function(elem) {
+@@ -468,6 +532,7 @@ var CBIWifiFrequencyValue = form.Value.extend({
+ 		const band = elem.querySelector('.band');
+ 
+ 		this.setValues(band, this.bands[mode.value]);
++		this.toggleWifiHTMode(elem);
+ 		this.toggleWifiChannel(elem);
+ 
+ 		this.map.checkDepends();
+@@ -536,6 +601,11 @@ var CBIWifiFrequencyValue = form.Value.extend({
+ 		this.toggleWifiBand(elem);
+ 
+ 		bwdt.value = htval;
++
++		// A configured width that the band cannot carry is not offered: fall
++		// back to the widest width that is.
++		if (bwdt.selectedIndex < 0 && bwdt.options.length)
++			bwdt.selectedIndex = bwdt.options.length - 1;
+ 		chan.value = chval ?? (chan.options[0] ? chan.options[0].value : 'auto');
+ 
+ 		this.checkWifiChannelRestriction(elem);
+-- 
+2.47.1.windows.2
+
