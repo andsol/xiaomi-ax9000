@@ -349,10 +349,17 @@ Docker version, and `git rev-parse HEAD`.
    | `0200` | IPQ8074 clock driver: ADSS PWM clock |
    | `0201` | IPQ8074 PWM driver support |
    | `0202` | DTS: drive the X light with hardware PWM as one RGB LED |
+   | `0203` | DTS: ramoops region for kernel crash logs (top 1 MiB of the NSS reservation) |
 
 4. **BDF into the tree.** Installs R as `package/firmware/ipq-wifi/src/board-xiaomi_ax9000.qcn9074`.
 5. **Feeds.** Standard OpenWrt feeds plus this repository's `feed/` (packages
-   `ax9000-controls` and `luci-app-ax9000-controls`).
+   `ax9000-controls` and `luci-app-ax9000-controls`). Then `patches/feeds/<feed>/*.patch`
+   are applied with `git am` on the commit the feed is pinned to, and the feed packages
+   they change are rebuilt:
+
+   | Patch | Change |
+   |---|---|
+   | `luci/0001` | LuCI wireless page: offer only channel widths the band's channels can carry (no 160 MHz on the 149-165 radio) |
 6. **Config.** `config/ax9000.config` (+ `config/local.config`) → `make defconfig`.
 7. **Build.** Takes the package signing key from `keys/` (creates it on the first run),
    then `make download` and `make -j$JOBS`. A module that is only built for the
@@ -392,7 +399,9 @@ install -D -m 0644 /tmp/board-xiaomi_ax9000.qcn9074 \
     package/firmware/ipq-wifi/src/board-xiaomi_ax9000.qcn9074
 cp feeds.conf.default feeds.conf
 echo "src-link ax9000 $REPO/feed" >> feeds.conf
-./scripts/feeds update -a && ./scripts/feeds install -a
+./scripts/feeds update -a
+for p in "$REPO"/patches/feeds/*/; do git -C "feeds/$(basename "$p")" am "$p"*.patch; done
+./scripts/feeds install -a
 cp "$REPO"/config/ax9000.config .config   # plus your local.config lines, if any
 make defconfig
 make download && make -j"$(nproc)"

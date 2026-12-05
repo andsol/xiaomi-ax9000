@@ -21,6 +21,12 @@ experiment with other files. It is written for both users (see
   never see it (no beacon seen by a phone, zero stations join). The cause (RF hardware
   versus firmware) was not isolated.
 
+Channel width: both 5 GHz radios report 160 MHz support, but only phy3 has a complete
+160 MHz block (36-64). On phy1 the widest working setting is 80 MHz on channels 149-161
+(165 is 20 MHz only); 160 MHz there makes hostapd stop the interface ("(extension)
+channel is disabled"). Stock LuCI offers 160 MHz on both radios; the build patches the
+LuCI wireless page (`patches/feeds/luci/`) to offer only widths whose channels exist.
+
 So the build restricts phy3 to 5150-5350 MHz in two independent places: the device tree
 (`ieee80211-freq-limit = <5150000 5350000>;` on the `wifi@0,0` node under `&pcie0`; ath11k
 reads it through `wiphy_read_of_freq_limits()`, so no driver patch is needed) and the

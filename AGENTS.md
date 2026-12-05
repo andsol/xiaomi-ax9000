@@ -16,8 +16,9 @@ data file, EMC2301 fan control, the RGB "X" light on hardware PWM, and the LuCI 
   `keys/` (the package signing key), `.cache/`. Documentation uses placeholders such as
   `root@<router>`.
 - Commit only when asked. Feature work goes on a `feat/*` branch, not on `master`.
-- Patches in `patches/openwrt/` are `git format-patch` style and written as if for
-  upstream. Do not hack around a problem in the build script when it belongs in a patch.
+- Patches in `patches/openwrt/` (and `patches/feeds/<feed>/` for a pinned feed such as
+  `luci`) are `git format-patch` style and written as if for upstream. Do not hack
+  around a problem in the build script when it belongs in a patch.
 - Built images must not be redistributed (modified Qualcomm BDF, see `bdf/README.md`).
 
 ## Where things are
