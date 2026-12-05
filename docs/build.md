@@ -7,7 +7,7 @@ the OpenWrt build system.
 
 Ready-made images are not published, because the radio's board data file cannot be
 redistributed in modified form (see [Why there are no downloadable images](#why-there-are-no-downloadable-images)).
-Building takes about an hour of unattended work the first time.
+Building takes one to three hours of unattended work the first time.
 
 **Contents**
 
@@ -37,6 +37,7 @@ The build writes these files to `out/`:
 | `openwrt-qualcommax-ipq807x-xiaomi_ax9000-squashfs-factory.ubi` | Raw UBI image for flashing from U-Boot or from the Xiaomi firmware conversion procedure. |
 | `openwrt-qualcommax-ipq807x-xiaomi_ax9000-initramfs-factory.ubi` | Initramfs as a UBI image (the first step of the OpenWrt wiki's conversion procedure). |
 | `sha256sums`, `*.manifest` | Checksums and the list of packages in the image. |
+| `packages/` | Package repository for this kernel: every kernel module (`kmod-*`) and the target packages, with a signed index. Not part of the image; `scripts/push-packages.sh` puts it on a router so LuCI can install modules later, see [below](#install-kernel-modules-later). |
 
 The image is stock OpenWrt (the exact release is pinned in [`openwrt.version`](../openwrt.version))
 plus:
@@ -45,7 +46,8 @@ plus:
 * fan control (EMC2301 driver, kernel failsafe, `ax9000-fand` service);
 * the top X light as one hardware-PWM RGB LED (`ax9000-ledd` service);
 * the LuCI app *System → AX9000 Controls* (Fan and LED pages, English and Russian);
-* `luci-ssl`, i.e. the web interface over HTTPS.
+* `luci-ssl`, i.e. the web interface over HTTPS;
+* iPhone USB tethering (`kmod-usb-net-ipheth`, `usbmuxd`), see [iphone-tethering.md](iphone-tethering.md).
 
 ## 2. Requirements
 
@@ -58,11 +60,13 @@ plus:
 | OS | Windows 10/11, Linux, macOS | |
 
 Where the space goes: the OpenWrt tree with its toolchain and build files (about 15 GB),
-the source download cache (about 1.5 GB) and the builder image (about 1.5 GB). All of
-it lives in Docker volumes, not in the repository folder.
+the source download cache (about 1.5 GB) and the builder image (about 1.5 GB). The
+downloads are kept in the git-ignored `.cache/dl/` in the repository folder, so they
+survive Docker cleanups and are never fetched twice; the rest lives in Docker volumes.
 
-Build time on a modern 8-16 core machine: roughly 40-90 minutes the first time, and
-5-15 minutes for later builds, which reuse the toolchain. On Apple Silicon and other
+Build time on a modern 8-16 core machine: one to three hours the first time (most of it
+for the ~1100 kernel module packages of the [repository](#install-kernel-modules-later)),
+and much less for later builds, which reuse the toolchain and the compiled packages. On Apple Silicon and other
 ARM64 hosts the build runs natively; this has not been tested yet, so please report results.
 
 You do **not** need the Xiaomi stock firmware, a Qualcomm SDK, or any file that is not in
@@ -160,6 +164,8 @@ file does not match its expected checksum, instead of producing a half-working i
 
 Environment variable `AX9000_TREE_VOLUME` changes the Docker volume used for the OpenWrt
 tree (default `ax9000-openwrt`), for example to build two branches side by side.
+`AX9000_DL_DIR` points to another download directory (default `.cache/dl`), for example
+one shared by several checkouts.
 
 ## 6. Check the result
 
@@ -193,10 +199,13 @@ for a new kernel, flashing, rollback and recovery.
 
 ### Add your own packages
 
-Packages that contain kernel modules (`kmod-*`, and anything that depends on them, such
-as `sqm-scripts`) **must be built into the image**: this build has its own kernel, so
-`apk add` from the official OpenWrt repositories cannot install matching kernel modules
-afterwards. Userspace-only packages can still be installed from the official feeds.
+You do not need a new image for every package. Userspace packages install from the
+official OpenWrt feeds (LuCI *System → Software*, or `apk add`), and kernel modules from
+the repository this build makes, once it is on the router
+([Install kernel modules later](#install-kernel-modules-later)).
+
+Add a package to the image when you want it on every router, and to survive upgrades
+without installing it again:
 
 ```sh
 cp config/local.config.example config/local.config
@@ -213,6 +222,36 @@ CONFIG_PACKAGE_luci-app-ddns=y
 
 Dependencies are selected automatically. Then run `./build.sh` again. To find package
 names, browse the OpenWrt package index or use `make menuconfig` (below).
+
+### Install kernel modules later
+
+This build has its own kernel (the X light needs a kernel option the official build does
+not set), so the official kernel modules do not fit it, and stock OpenWrt's `kmods`
+feed is absent from the image. Instead, the build compiles **every** kernel module
+(`CONFIG_ALL_KMODS`; they are built, not installed) and writes them with a signed index to
+`out/packages/`, about 45 MB. Put that repository on the router:
+
+```sh
+scripts/push-packages.sh root@<router>        # add --port N for another SSH port
+```
+
+It checks that the router runs the image from the same build, copies the repository to
+`/opt/ax9000-packages` (on the router's flash) and adds it to
+`/etc/apk/repositories.d/customfeeds.list`. After that, *System → Software → Update
+lists* shows every `kmod-*` package next to the official ones, and packages that need a
+module (`sqm-scripts`, `wireguard-tools`, ...) install with it. No Internet access is
+needed for the modules.
+
+Run the script again after each flash: the upgrade drops the old repository (it belongs
+to the old kernel); until then *Update lists* reports it as unavailable.
+
+**The signing key.** The router only installs packages signed with the key whose public
+half is in its image (`/etc/apk/keys/public-key.pem`). The first build creates the key in
+the git-ignored `keys/` directory, and every later build signs with it. Keep a backup
+of `keys/`: with a new key the repository is refused (`UNTRUSTED signature`) until the
+router is flashed with an image built with that key. Never publish
+`keys/private-key.pem`, and do not publish `out/packages/` either: like the images, it
+contains the modified board data file ([bdf/README.md](../bdf/README.md)).
 
 ### Interactive configuration (menuconfig)
 
@@ -251,7 +290,8 @@ default.
 * **Clean build from scratch** (after strange errors or to free space):
   ```sh
   docker volume rm ax9000-openwrt            # the OpenWrt tree, ~15 GB
-  docker volume rm ax9000-dl ax9000-ccache   # source downloads and compiler cache (optional)
+  docker volume rm ax9000-ccache             # compiler cache (optional)
+  rm -rf .cache/dl                           # source downloads (optional, ~1.5 GB+)
   docker image rm ax9000-builder             # the builder image (optional)
   ```
 * **Remove everything** after you are done: the three commands above remove all disk space
@@ -263,6 +303,7 @@ default.
 |---|---|
 | `Cannot connect to the Docker daemon` / `error during connect` | Docker Desktop is not running, or (Linux) your user is not in the `docker` group yet. Start it / log out and in. |
 | Build dies with `Killed`, `signal 9` or `internal compiler error` | Out of memory. Give Docker more RAM or use `--jobs 2`. The build already retries once with `-j1 V=s` to show the real error. |
+| `Clock skew detected`, `has modification time ... in the future`, or a package fails with `newly created file is older than distributed files` | The clock inside Docker jumps. With Docker Desktop this happens when the host clock is wrong: Docker keeps pulling its VM to the host time. Turn on automatic time synchronisation on the host (Windows: *Settings → Time & language → Date & time → Set time automatically*, then *Sync now*) and build again. A failed module package only drops out of the repository; packages in the image are checked by `scripts/verify-image.sh`. |
 | `No space left on device` | The Docker disk is full. Free space or enlarge Docker Desktop's disk; `docker system df` shows usage. |
 | `git am` / `Patch failed at ...` | The OpenWrt tree is not at the pinned commit with clean files. Run again; if it repeats, `docker volume rm ax9000-openwrt`. |
 | `error: BDF md5 is ..., expected 4095ab17...` | A file `bdf/board-xiaomi_ax9000.qcn9074` exists and differs from the reference. Delete it, or pass `--force-bdf` if it is your experiment. |
@@ -285,7 +326,9 @@ Docker version, and `git rev-parse HEAD`.
 | `/src` (read-only) | this repository |
 | `/out` | `out/` in the repository, receives the images |
 | `/work/openwrt` (volume `ax9000-openwrt`) | the OpenWrt source/build tree |
-| `/work/dl`, `/work/ccache` (volumes) | download cache and compiler cache |
+| `/work/dl` | `.cache/dl/` in the repository (or `$AX9000_DL_DIR`): download cache |
+| `/keys` | `keys/` in the repository: the package signing key |
+| `/work/ccache` (volume `ax9000-ccache`) | compiler cache |
 
 `build-openwrt.sh` then:
 
@@ -311,8 +354,12 @@ Docker version, and `git rev-parse HEAD`.
 5. **Feeds.** Standard OpenWrt feeds plus this repository's `feed/` (packages
    `ax9000-controls` and `luci-app-ax9000-controls`).
 6. **Config.** `config/ax9000.config` (+ `config/local.config`) → `make defconfig`.
-7. **Build.** `make download`, then `make -j$JOBS`.
-8. **Collect.** Copies the AX9000 images, checksums and manifests to `out/`.
+7. **Build.** Takes the package signing key from `keys/` (creates it on the first run),
+   then `make download` and `make -j$JOBS`. A module that is only built for the
+   repository and fails to compile is skipped (`IGNORE_ERRORS=m`); packages in the image
+   must build.
+8. **Collect.** Copies the AX9000 images, checksums, manifests and the package repository
+   (`packages/`) to `out/`.
 
 Tests of the project's own code (no router needed):
 

@@ -1,5 +1,6 @@
 # Copy to config/local.config (git-ignored) to add your own packages to the image.
-# Packages with kernel modules must be built in: official kmods do not match this kernel.
+# Only needed for packages you want in every image. Others install later from LuCI:
+# userspace from the official feeds, kmods from out/packages (scripts/push-packages.sh).
 # CONFIG_PACKAGE_sqm-scripts=y
 # CONFIG_PACKAGE_luci-app-sqm=y
 # CONFIG_PACKAGE_usteer=y

@@ -25,6 +25,11 @@ hacks, and adds a LuCI app for the new controls.
 - **LEDs:** the X light as one RGB LED on hardware PWM: any colour, smooth brightness,
   effects, night mode and event signals; the front status LEDs can be set too. Details: [docs/dev/leds.md](docs/dev/leds.md).
 - **LuCI:** *System → AX9000 Controls*, with *Fan* and *LED* pages (English, Russian).
+- **Packages:** the build also makes a repository of every kernel module for its kernel;
+  put it on the router and LuCI installs `kmod-*` packages like on stock OpenWrt
+  ([docs/build.md](docs/build.md#install-kernel-modules-later)).
+- **iPhone USB tethering:** plug the phone into the USB port and use it as the Internet
+  uplink ([docs/iphone-tethering.md](docs/iphone-tethering.md)).
 - Everything else is plain OpenWrt 25.12 for the AX9000, with `luci-ssl` included.
 
 ## Screenshots
@@ -42,7 +47,7 @@ the front status indicators and event signals.
 ## Quick start
 
 You need Docker (Docker Desktop on Windows/macOS), Git, about 25 GB of free disk space and
-about an hour for the first build.
+one to three hours for the first build.
 
 ```sh
 git clone <URL of this repository> xiaomi-ax9000-openwrt
@@ -58,7 +63,7 @@ The images appear in `out/`. Before flashing, read:
   initramfs test boot, rollback and UART recovery.
 - **[Upgrading to a newer build](docs/install.md#upgrading-to-a-newer-build):** your
   settings are kept, but packages you installed later with `apk add` are not and must be
-  installed again.
+  installed again (kernel modules from the new build's repository).
 
 ## Status
 
@@ -80,6 +85,7 @@ a way to recover (see [docs/install.md](docs/install.md)).
 | `docker/` | Builder image: Debian + OpenWrt build dependencies |
 | `scripts/build-openwrt.sh` | The build itself, runs inside the container |
 | `scripts/verify-image.sh` | Static checks of a built image |
+| `scripts/push-packages.sh` | Puts the build's kernel module repository on a router |
 | `openwrt.version` | Pinned OpenWrt release tag and commit |
 | `patches/openwrt/` | Patches against OpenWrt (device tree, kernel, `ipq-wifi`), `git format-patch` style |
 | `feed/` | OpenWrt feed: `ax9000-controls` (fan/LED services) and `luci-app-ax9000-controls` |
@@ -97,6 +103,7 @@ a way to recover (see [docs/install.md](docs/install.md)).
 - `bdf/upstream/` holds an **unmodified** Qualcomm board data file from linux-firmware,
   redistributed under its own license ([bdf/upstream/LICENSE.QualcommAtheros_ath10k](bdf/upstream/LICENSE.QualcommAtheros_ath10k)).
 - That license does not allow redistribution of modified copies. The build therefore
-  creates the AX9000 version on your machine, and **built images must not be
-  redistributed**, because they contain the modified file. See [bdf/README.md](bdf/README.md).
+  creates the AX9000 version on your machine, and **built images and the package
+  repository in `out/packages/` must not be redistributed**, because they contain the
+  modified file (in the `ipq-wifi-xiaomi_ax9000` package). See [bdf/README.md](bdf/README.md).
 - No Xiaomi firmware or other proprietary Xiaomi file is included or needed.

@@ -77,10 +77,11 @@ The new image contains only the packages it was built with. Anything you install
 is gone after the upgrade. Its configuration in `/etc/config` is still there, so the
 package works as before once it is installed again.
 
-* Packages that contain kernel modules (`kmod-*`, and everything that needs them, such as
-  `sqm-scripts`) cannot be installed with `apk` at all on this build, because it has its
-  own kernel. Put them in `config/local.config` and rebuild
-  ([build.md](build.md#add-your-own-packages)). They are then part of every future image.
+* Kernel modules (`kmod-*`, and everything that needs them, such as `sqm-scripts`) come
+  from the repository of the new build. Put it on the router first:
+  `scripts/push-packages.sh root@<router>` on the build machine
+  ([build.md](build.md#install-kernel-modules-later)). Modules of the old build do not
+  load into the new kernel.
 * Userspace-only packages can be installed again from the official feeds.
 
 To make this easy, keep a list before you upgrade:
@@ -90,7 +91,7 @@ To make this easy, keep a list before you upgrade:
 sysupgrade -k -b /tmp/backup-$(date +%F).tar.gz
 apk info > /tmp/packages-before.txt        # the same list as plain text
 
-# after the upgrade: compare and install what is missing
+# after the upgrade (and scripts/push-packages.sh): compare and install what is missing
 apk update
 apk info > /tmp/packages-after.txt
 grep -vxFf /tmp/packages-after.txt /tmp/packages-before.txt   # missing packages

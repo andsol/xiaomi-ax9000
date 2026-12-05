@@ -20,6 +20,13 @@ Set-Location $PSScriptRoot
 
 $out = Join-Path $PSScriptRoot "out"
 New-Item -ItemType Directory -Force -Path $out | Out-Null
+# Package signing key, kept outside the tree so every build signs with the same key.
+$keys = Join-Path $PSScriptRoot "keys"
+New-Item -ItemType Directory -Force -Path $keys | Out-Null
+# Source downloads (OpenWrt dl/), kept in the project so they are never fetched twice.
+$dl = if ($env:AX9000_DL_DIR) { $env:AX9000_DL_DIR } else { Join-Path $PSScriptRoot ".cache\dl" }
+New-Item -ItemType Directory -Force -Path $dl | Out-Null
+$dl = (Resolve-Path -LiteralPath $dl).Path
 if ($PSBoundParameters.ContainsKey('Jobs') -and $Jobs -le 0) {
     Write-Error "-Jobs must be a positive integer (got $Jobs)"; exit 64
 }
@@ -35,8 +42,8 @@ docker build -q -t ax9000-builder docker/ | Out-Null
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $force = if ($ForceBdf) { "1" } else { "0" }
-$dargs = @("--rm", "-v", "${PSScriptRoot}:/src:ro", "-v", "${out}:/out",
-           "-v", "${treeVolume}:/work/openwrt", "-v", "ax9000-dl:/work/dl",
+$dargs = @("--rm", "-v", "${PSScriptRoot}:/src:ro", "-v", "${out}:/out", "-v", "${keys}:/keys",
+           "-v", "${treeVolume}:/work/openwrt", "-v", "${dl}:/work/dl",
            "-v", "ax9000-ccache:/work/ccache",
            "-e", "JOBS=$Jobs", "-e", "FORCE_BDF=$force")
 if ($OemFirmware) {

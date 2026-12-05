@@ -9,8 +9,12 @@ data file, EMC2301 fan control, the RGB "X" light on hardware PWM, and the LuCI 
 
 - Everything in the repository is written in English (code, comments, docs, commit
   messages). Talk to the maintainer in the language they use.
-- The repository is meant to be public. Never commit `.env`, router passwords, IP
-  addresses, firmware images or anything under `firmware/`, `out/`.
+- **The repository is public** (GitHub): anything committed and pushed can be read by
+  anyone. Never commit `.env`, router passwords, IP addresses, SSIDs, MAC addresses,
+  firmware images, logs or other details of the maintainer's own routers and builds
+  (kernel hashes, key fingerprints, backups), or anything under `firmware/`, `out/`,
+  `keys/` (the package signing key), `.cache/`. Documentation uses placeholders such as
+  `root@<router>`.
 - Commit only when asked. Feature work goes on a `feat/*` branch, not on `master`.
 - Patches in `patches/openwrt/` are `git format-patch` style and written as if for
   upstream. Do not hack around a problem in the build script when it belongs in a patch.
@@ -23,6 +27,7 @@ data file, EMC2301 fan control, the RGB "X" light on hardware PWM, and the LuCI 
 | OpenWrt release pin | `openwrt.version` (`TAG`, `COMMIT`); change it deliberately, patches may need a rebase |
 | Build | `./build.sh` (Docker); `./build.sh --shell` for a shell in the tree; the real script is `scripts/build-openwrt.sh` |
 | Image config | `config/ax9000.config`; personal packages in git-ignored `config/local.config` |
+| Kernel module repository | `CONFIG_ALL_KMODS=y` builds every kmod into `out/packages/` (signed with `keys/`); `scripts/push-packages.sh main\|second` puts it on a router as `/opt/ax9000-packages` |
 | Fan service | `feed/ax9000-controls/files/usr/sbin/ax9000-fand`, logic in `usr/share/ax9000/fancurve.uc` + `fanctl.uc`, rpcd object `ax9000.fan` |
 | LED service | `usr/sbin/ax9000-ledd`, logic in `usr/share/ax9000/ledctl.uc` + `ledfx.uc`, rpcd object `ax9000.led` |
 | UCI defaults / migration | `feed/ax9000-controls/files/etc/uci-defaults/90-ax9000-{fan,led}` |
@@ -31,6 +36,7 @@ data file, EMC2301 fan control, the RGB "X" light on hardware PWM, and the LuCI 
 | LuCI ACL | `feed/luci-app-ax9000-controls/root/usr/share/rpcd/acl.d/luci-app-ax9000-controls.json` |
 | Translations | `feed/luci-app-ax9000-controls/po/` (template + `ru`), synced by `scripts/i18n-sync.js` |
 | Design history | `docs/superpowers/` is git-ignored working material (specs, plans) |
+| Private notes | `docs/private/` is git-ignored: the maintainer's router state, backups, local environment notes for later sessions. Read it at the start of a session; keep personal details there, never in tracked files |
 
 ## Configuration model (`/etc/config/ax9000`)
 
@@ -126,16 +132,18 @@ For the maintainer's routers:
    no longer apply, run all tests and `scripts/verify-image.sh`.
 2. On each router, list packages installed on top of the image:
    `for p in $(cat /etc/apk/world); do grep -qw "$p" /rom/etc/apk/world || echo "$p"; done`.
-   Anything wanted permanently goes into `config/local.config` (kernel-module packages
-   can only come from there: the custom kernel does not match the official kmods).
+   Anything wanted permanently goes into `config/local.config`; other kmods are
+   reinstalled from the new build's repository (official kmods do not match the custom
+   kernel).
 3. Back up with the package list: `sysupgrade -k -b /tmp/backup-$(date +%F).tar.gz`,
    copy it off the router. `sysupgrade -l` must list `/etc/config/ax9000` and
    `/etc/config/system`.
 4. Flash the second AP first, check it, then the main router: `sysupgrade -v <image>`
    (never `-n`). Ask the maintainer before each flash.
-5. After the flash: `logread -e ax9000`, `ubus call ax9000.fan status`,
-   `ubus call ax9000.led status`; reinstall missing userspace packages; reload the
-   LuCI pages without cache.
+5. After the flash: `scripts/push-packages.sh second` (then `main`) for the kmod
+   repository; `logread -e ax9000`, `ubus call ax9000.fan status`,
+   `ubus call ax9000.led status`; reinstall missing packages; reload the LuCI pages
+   without cache.
 
 `luci-app-attendedsysupgrade` is deliberately not in the image: it would flash a stock
 build and drop the patches.

@@ -9,3 +9,6 @@ __pycache__/
 /bdf/board-xiaomi_ax9000.qcn9074
 /docs/superpowers/
 *.log
+/keys
+/.cache
+/docs/private/
