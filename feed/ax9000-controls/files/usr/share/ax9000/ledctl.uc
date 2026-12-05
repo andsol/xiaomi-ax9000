@@ -60,7 +60,10 @@ function pick(events, active) {
 // and ignores night/brightness-0/off (it is an explicit user request).
 // Returns { intensity:[r,g,b], brightness:int, animated:bool, effect, color
 // ("#rrggbb" of the unscaled resolved color), events_active:[names], night,
-// preview:bool }.
+// preview:bool, fx }. fx = { effect, rgb, speed, t0, until_ms } holds what
+// next_frame() needs to compute later frames of the same decision: the frame
+// at time t uses the effect clock t - t0; until_ms (preview only, else null)
+// is when the decision stops being valid.
 export function decide(cfg, events_active, now_minutes, t_ms, preview) {
 	let led = cfg.led;
 	let events = filter(cfg.events, ev => ev.enabled);
@@ -72,14 +75,15 @@ export function decide(cfg, events_active, now_minutes, t_ms, preview) {
 		let b = clamp_brightness(preview.brightness);
 		let rgb = hex_to_rgb(preview.color);
 		let eff = preview.effect ?? 'static';
-		let t = t_ms - (preview.start_ms ?? t_ms);
+		let t0 = preview.start_ms ?? t_ms;
 		return {
-			intensity: frame(eff, rgb, t, preview.speed),
+			intensity: frame(eff, rgb, t_ms - t0, preview.speed),
 			brightness: b,
 			animated: is_animated(eff) && b > 0,
 			effect: eff,
 			color: sprintf('#%02x%02x%02x', ...rgb),
-			events_active: names, night, preview: true
+			events_active: names, night, preview: true,
+			fx: { effect: eff, rgb, speed: preview.speed, t0, until_ms: preview.until_ms }
 		};
 	}
 
@@ -111,8 +115,17 @@ export function decide(cfg, events_active, now_minutes, t_ms, preview) {
 		animated: is_animated(r.effect),
 		effect: r.effect,
 		color: sprintf('#%02x%02x%02x', ...r.color),
-		events_active: names, night, preview: false
+		events_active: names, night, preview: false,
+		fx: { effect: r.effect, rgb: r.color, speed: r.speed, t0: 0, until_ms: null }
 	};
+};
+
+// Intensity of decision d (a decide() result) at monotonic time t_ms: the
+// same value decide() would return for t_ms while its other inputs are
+// unchanged. Lets the service animate at frame rate without re-deciding.
+export function next_frame(d, t_ms) {
+	let fx = d.fx;
+	return frame(fx.effect, fx.rgb, t_ms - fx.t0, fx.speed);
 };
 
 // ubus errors that mean the connection itself is unusable (libubus status
