@@ -1,0 +1,57 @@
+From aeffcdc27293b0d8b475442aa9cd3babb0525ba9 Mon Sep 17 00:00:00 2001
+From: Andrey <ax9000@users.noreply.invalid>
+Date: Sat, 5 Dec 2026 14:00:00 +0000
+Subject: [PATCH] qualcommax: ipq807x: ax9000: keep kernel crash logs in
+ ramoops
+
+The flash layout of the AX9000 has a "pstore" partition, but the NAND
+controller cannot write from a panic (qcom-nandc: "failure in
+submitting status descriptor"), so mtdoops loses the panic it is meant
+to record.
+
+RAM works instead: tested on the device, a ramoops region in the top
+1 MiB of the NSS reservation keeps the dmesg and console records
+across the reboot that follows a panic. The NSS cores are not used by
+OpenWrt, so shrink their reservation to 15 MiB and describe that 1 MiB
+as a ramoops region (six 128 KiB dmesg records and a 256 KiB console
+record). With kmod-ramoops installed, the logs of the previous crash
+show up in /sys/fs/pstore.
+
+Signed-off-by: Andrey <ax9000@users.noreply.invalid>
+---
+ .../arm64/boot/dts/qcom/ipq8072-ax9000.dts    | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/target/linux/qualcommax/files/arch/arm64/boot/dts/qcom/ipq8072-ax9000.dts b/target/linux/qualcommax/files/arch/arm64/boot/dts/qcom/ipq8072-ax9000.dts
+index b90a3dd..50ca184 100644
+--- a/target/linux/qualcommax/files/arch/arm64/boot/dts/qcom/ipq8072-ax9000.dts
++++ b/target/linux/qualcommax/files/arch/arm64/boot/dts/qcom/ipq8072-ax9000.dts
+@@ -28,6 +28,25 @@
+ 		bootargs-append = " root=/dev/ubiblock0_0";
+ 	};
+ 
++	reserved-memory {
++		/*
++		 * Nothing loads the NSS cores, so the top 1 MiB of their
++		 * region holds the ramoops crash log instead: this RAM keeps
++		 * its contents across the reboot after a kernel panic.
++		 */
++		nss@40000000 {
++			reg = <0x0 0x40000000 0x0 0x00f00000>;
++		};
++
++		ramoops@40f00000 {
++			compatible = "ramoops";
++			reg = <0x0 0x40f00000 0x0 0x00100000>;
++			no-map;
++			record-size = <0x20000>;
++			console-size = <0x40000>;
++		};
++	};
++
+ 	keys {
+ 		compatible = "gpio-keys";
+ 
+-- 
+2.39.5
+
