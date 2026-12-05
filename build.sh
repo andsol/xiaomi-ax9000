@@ -27,8 +27,16 @@ hostpath() {
     if (cd "$1" && pwd -W) >/dev/null 2>&1; then (cd "$1" && pwd -W); else (cd "$1" && pwd); fi
 }
 REPO="$(hostpath .)"
-mkdir -p out
+mkdir -p out keys
 OUT="$(hostpath out)"
+# Package signing key, kept outside the tree so every build (and every tree
+# volume) signs with the same key: routers trust it via /etc/apk/keys.
+KEYS="$(hostpath keys)"
+# Source downloads (OpenWrt dl/), kept in the project so they survive Docker
+# cleanups and are never fetched twice. AX9000_DL_DIR shares one between worktrees.
+DL_DIR="${AX9000_DL_DIR:-.cache/dl}"
+mkdir -p "$DL_DIR"
+DL="$(hostpath "$DL_DIR")"
 
 if [ -n "$JOBS" ]; then
     case "$JOBS" in
@@ -43,8 +51,8 @@ TREE_VOLUME="${AX9000_TREE_VOLUME:-ax9000-openwrt}"
 
 docker build -q -t ax9000-builder docker/ >/dev/null
 
-args=(--rm -v "$REPO:/src:ro" -v "$OUT:/out"
-      -v "$TREE_VOLUME:/work/openwrt" -v ax9000-dl:/work/dl -v ax9000-ccache:/work/ccache
+args=(--rm -v "$REPO:/src:ro" -v "$OUT:/out" -v "$KEYS:/keys"
+      -v "$TREE_VOLUME:/work/openwrt" -v "$DL:/work/dl" -v ax9000-ccache:/work/ccache
       -e "JOBS=$JOBS" -e "FORCE_BDF=$FORCE" -e "AX9000_FORCE_BDF=${AX9000_FORCE_BDF:-0}")
 if [ -n "$OEM" ]; then
     [ -f "$OEM" ] || { echo "error: firmware file not found: $OEM" >&2; exit 1; }

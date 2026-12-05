@@ -1,7 +1,8 @@
 #!/bin/bash
 # Runs INSIDE the ax9000-builder container as user "builder".
-# Layout: /src (repo, read-only), /out (outputs), /work/openwrt (volume),
-#         /work/dl and /work/ccache (volumes, symlinked into the tree).
+# Layout: /src (repo, read-only), /out (outputs), /keys (package signing key),
+#         /work/openwrt (volume), /work/dl (.cache/dl in the repo) and
+#         /work/ccache (volume); dl and ccache are symlinked into the tree.
 set -euo pipefail
 
 JOBS="${JOBS:-$(nproc)}"
@@ -115,6 +116,22 @@ git clean -fdx -e dl -e .ccache -e bin -e build_dir -e staging_dir -e tmp -e fee
 ln -sfn /work/dl dl
 ln -sfn /work/ccache .ccache
 
+# Package signing key (apk). OpenWrt would generate a new one in the tree on
+# every clean, and a router only trusts the key of the image it runs; the
+# package repository from push-packages.sh needs the same key build after
+# build. Keep it in /keys (the repository's git-ignored keys/ directory).
+if [ -d /keys ]; then
+    if [ ! -s /keys/private-key.pem ]; then
+        echo "==> Generating the package signing key in keys/ (back it up)"
+        (umask 077; openssl ecparam -name prime256v1 -genkey -noout -out /keys/private-key.pem)
+        rm -f /keys/public-key.pem
+    fi
+    [ -s /keys/public-key.pem ] || openssl ec -in /keys/private-key.pem -pubout -out /keys/public-key.pem 2>/dev/null
+    install -m 0600 /keys/private-key.pem private-key.pem
+    install -m 0644 /keys/public-key.pem public-key.pem
+    echo "==> Signing key: $(sha256sum public-key.pem | cut -c1-16)"
+fi
+
 # --- 2. Patches --------------------------------------------------------------
 shopt -s nullglob
 patches=(/src/patches/openwrt/*.patch)
@@ -155,8 +172,14 @@ make defconfig
 make package/feeds/ax9000/ax9000-controls/clean package/feeds/ax9000/luci-app-ax9000-controls/clean
 
 # --- 6. Build ----------------------------------------------------------------
-make download -j8
-make -j"$JOBS" || make -j1 V=s
+# IGNORE_ERRORS=m: a module package that is only built for the repository
+# (CONFIG_ALL_KMODS) and fails to compile is skipped; packages in the image
+# (=y) must still build.
+# bin/ survives the clean; drop old target packages so the repository holds
+# only packages of this build (make re-creates them from build_dir).
+rm -rf bin/targets/qualcommax/ipq807x/packages
+make download -j8 IGNORE_ERRORS=m
+make -j"$JOBS" IGNORE_ERRORS=m || make -j1 V=s IGNORE_ERRORS=m
 
 # --- 7. Collect --------------------------------------------------------------
 T=bin/targets/qualcommax/ipq807x
@@ -167,5 +190,8 @@ cp "$T"/*xiaomi_ax9000*initramfs-uImage.itb /out/
 cp "$T/sha256sums" /out/sha256sums
 cp "$T"/*.manifest /out/
 cp "$T"/*.manifest /out/manifest 2>/dev/null || true
+# Package repository for this kernel (kmods and target packages, signed index).
+rm -rf /out/packages
+cp -r "$T/packages" /out/packages
 echo "==> Done. Outputs:"
 ls -l /out
