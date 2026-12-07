@@ -130,7 +130,12 @@ The user-facing procedure is in [docs/install.md](docs/install.md#upgrading-to-a
 For the maintainer's routers:
 
 1. If the OpenWrt release changes: update `openwrt.version`, rebuild, fix patches that
-   no longer apply, run all tests and `scripts/verify-image.sh`.
+   no longer apply, run all tests and `scripts/verify-image.sh`. Check that nothing in
+   the new release uses the `nss@40000000` reservation (a `memory-region` reference,
+   NSS firmware packages, NSS Wi-Fi offload): `patches/openwrt/0203-...` puts ramoops
+   in its top 1 MiB, and the patch would still apply while NSS firmware and ramoops
+   silently overwrite each other. If it is used, move ramoops first (see
+   `docs/dev/hardware-headroom.md`, item 2).
 2. On each router, list packages installed on top of the image:
    `for p in $(cat /etc/apk/world); do grep -qw "$p" /rom/etc/apk/world || echo "$p"; done`.
    Anything wanted permanently goes into `config/local.config`; other kmods are
