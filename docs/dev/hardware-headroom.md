@@ -18,7 +18,7 @@ done (see their sections).
 | 5 | CPU idle states (power collapse) | lower idle temperature | device tree | medium (hangs if TZ refuses) |
 | 6 | PMIC ADC sensors | extra temperatures and supply voltage | LuCI/rpcd | none |
 | 7 | Reclaim the 16 MB NSS reservation | +16 MB RAM | device tree | low to medium |
-| 8 | NSS / PPE offload | hardware NAT, bridging, Wi-Fi offload | very large (out-of-tree stack) | high |
+| 8 | NSS / PPE offload | hardware NAT, bridging, Wi-Fi offload | wired PPE offload: comes with the next OpenWrt release; Wi-Fi offload: out of tree | medium (PPE) to high (NSS) |
 
 ## 1. 160 MHz on the lower 5 GHz radio (QCN9074, phy3)
 
@@ -185,22 +185,100 @@ not something Xiaomi left unimplemented.
 
 These are expectations from typical ipq807x results, not measurements on this device.
 
-### Cost
+### Where the pieces come from (state as of December 2026)
 
-- The only maintained NSS stack for ipq807x is out of tree (the qosmio/openwrt-ipq
-  fork): about a hundred patches across the kernel, ath11k and mac80211, plus ECM,
-  `nss-drv`, `nss-clients` and closed NSS firmware. Every OpenWrt release bump would
-  need it rebased together with this project's patches.
-- Features change: no `cake`, offloaded flows skip parts of nftables, some VLAN and
-  bridge setups behave differently.
+Everything needed is public; nothing has to be reverse engineered. The question is
+which stack to use and what it costs to maintain.
 
-### Cheaper first steps
+- **Upstream dropped `nss-dp` and `qca-ssdk`.** openwrt/openwrt
+  [#22381](https://github.com/openwrt/openwrt/pull/22381) ("qualcommax: networking
+  rework", merged into `main` in July 2026) replaces them with the upstreamable
+  `qca_edma` / `qca_ppe` ethernet and DSA drivers. OpenWrt 25.12, which this project
+  pins, still uses `nss-dp` and SSDK.
+- **PPE offload is in upstream `main`.** openwrt/openwrt
+  [#24806](https://github.com/openwrt/openwrt/pull/24806) (merged in October 2026)
+  offloads netfilter flowtable flows to the PPE without any NSS firmware: routed
+  IPv4/IPv6, SNAT/DNAT, PPPoE and GRE through fw4 `flow_offloading_hw`, shaping through
+  tc mqprio/tbf, and CAKE on offloaded flows through driver-created shaper devices
+  (`sqm-scripts` `ppe_cake.qos`). Reported on an AX3600: routed TCP between VLANs on one
+  port at 933-936 Mbit/s with 0 % softirq. It was not backported to 25.12.
+- **NSS firmware.** `NSS.FW.12.5-210-HK.R` is the last firmware Qualcomm published for
+  IPQ807x (QSDK 14.0 dropped Hawkeye), so there will be nothing newer. 11.4 is the last
+  line with 802.11s mesh offload. The binaries are packaged by
+  [qosmio/nss-packages](https://github.com/qosmio/nss-packages); driver sources come
+  from CodeLinaro (`nss-drv`, ECM, `nss-clients`).
+- **Wi-Fi offload for the QCN9074.** The PCIe radio can be driven by a second wifili
+  instance in the NSS firmware: JuliusBairaktaris/openwrt-ppe-nss
+  [#44](https://github.com/JuliusBairaktaris/openwrt-ppe-nss/pull/44) and
+  [#66](https://github.com/JuliusBairaktaris/openwrt-ppe-nss/pull/66). The qosmio fork
+  offloads it as well (`ath11k_nss`).
+- Whether a kernel has NSS Wi-Fi support compiled in shows in
+  `/sys/module/ath11k/parameters/nss_offload` (absent without it).
+
+### Options
+
+| | A. qosmio `25.12-nss` | B. `ppe-nss` (JuliusBairaktaris) | C. Next OpenWrt release |
+|---|---|---|---|
+| Base | OpenWrt 25.12, kernel 6.12 | OpenWrt `main`, kernel 6.18 | stock release cut from `main` |
+| Wired NAT / PPPoE | NSS firmware + ECM (vendor stack) | PPE via the standard flowtable | PPE via the standard flowtable |
+| SQM | `nss-qdisc` only, no `cake` | tc offload, CAKE via PPE shapers | same as B |
+| Wi-Fi offload | `ath11k_nss`, QCN9074 included | `nss-wifi-drv` + ath11k patches, QCN9074 included | none in stock; B's Wi-Fi series on top |
+| AX9000 | builds; fresh bug reports (below) | builds; untested (test board is an AX3600) | n/a |
+| Cost here | move this project's patches onto the fork, rebase on every release | leave the release for a frequently rebased `main` snapshot | rebase the existing patches only |
+
+- **A.** [qosmio/openwrt-ipq](https://github.com/qosmio/openwrt-ipq/tree/25.12-nss),
+  branch `25.12-nss`, with the [nss-packages](https://github.com/qosmio/nss-packages)
+  feed. The full QSDK-style stack, like the stock firmware: about a hundred patches
+  across the kernel, ath11k and mac80211, plus ECM, `nss-drv`, `nss-clients`. Offloaded
+  flows skip parts of nftables, and some VLAN and bridge setups behave differently.
+- **B.** [JuliusBairaktaris/openwrt-ppe-nss](https://github.com/JuliusBairaktaris/openwrt-ppe-nss),
+  branch `ppe-nss`: upstream `qca_edma`/`qca_ppe`, PPE offload from #24806, and NSS
+  firmware only for the Wi-Fi data path (no ECM, no NSS qdiscs, no vendor host driver).
+  Wi-Fi offload is on by default, off with `uci set nss-wifi.general.offload='0'`. The
+  branch is rebased often (`git fetch && git reset --hard`, not `git pull`).
+  The older approach from the same author (vendor `qca-nss-drv` and ECM on top of
+  upstream EDMA through a `kmod-qca-ppe-nss` glue module,
+  [nss-packages `edma-nss`](https://github.com/JuliusBairaktaris/nss-packages)) is
+  archived. It listed a panic when the driver is reloaded, an OOM when a LAN port
+  loses carrier under an accelerated flow, and no mixed mode: once the NSS firmware
+  runs, every wired port must use its data plane or loses RX.
+- **C.** Wired offload becomes a stock feature with the first OpenWrt release that
+  contains #22381 and #24806. Only Wi-Fi offload would stay out of tree.
+
+### AX9000-specific risks
+
+- qosmio [#143](https://github.com/qosmio/openwrt-ipq/issues/143) (AX9000, `25.12-nss`,
+  NSS firmware 12.5): a NULL dereference in `ath11k_peer_map_v2_event` on the QCN9074
+  at first boot, and no RX on that radio after a DFS channel switch. The reporter used
+  a generic QCN9074 BDF, not the one from this project
+  ([../../bdf/README.md](../../bdf/README.md)).
+- qosmio [#95](https://github.com/qosmio/openwrt-ipq/issues/95): with `nss_offload=1`,
+  Apple clients never complete the WPA handshake. Workaround: `nss_offload=0`, which
+  costs 30-40 % of peak Wi-Fi throughput.
+- Any option that runs NSS firmware needs the full 16 MiB `nss@40000000` reservation;
+  `patches/openwrt/0203-...` takes its top 1 MiB for ramoops (item 2), so that region
+  has to move. Option C (PPE only) does not use the reservation.
+- This project's device tree patches (PWM, fan, LEDs) would have to be carried onto
+  another tree for A and B. Users on the
+  [AX9000 forum thread](https://forum.openwrt.org/t/openwrt-support-for-xiaomi-ax9000/98908?page=98)
+  report trouble getting NSS and fan control into one build.
+- Prebuilt AX9000 images exist for comparison (not as a base):
+  [Qualcommax_NSS_Builder](https://github.com/tamer-hassan/Qualcommax_NSS_Builder),
+  [ax9000-immortalwrt-nss](https://github.com/HelloFy/ax9000-immortalwrt-nss) (full NSS
+  on ImmortalWrt, needs a custom U-Boot layout).
+
+### Recommended order
 
 1. Enable software flow offloading (`firewall.@defaults[0].flow_offloading='1'`).
 2. Spread the EDMA interrupts over several cores (`smp_affinity`) on top of
    `packet_steering`.
 3. Measure wired and Wi-Fi throughput through NAT with `iperf3`, watching per-core
-   softirq load. Consider NSS only if something stays well below ~900 Mbit/s.
+   softirq load.
+4. Get wired PPE offload with the next OpenWrt release (option C) instead of porting a
+   fork onto 25.12. It keeps nftables and `cake`.
+5. If Wi-Fi throughput is still CPU-bound after that, carry the `nss-wifi-drv` series
+   from option B (much smaller than the whole qosmio fork) and try it on the second AP
+   first.
 
 ## Checked: no headroom
 
